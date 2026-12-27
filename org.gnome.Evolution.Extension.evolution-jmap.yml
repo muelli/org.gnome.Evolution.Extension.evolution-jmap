@@ -45,6 +45,13 @@ modules:
       - type: archive
         url: https://download.gnome.org/sources/gtksourceview/4.8/gtksourceview-4.8.4.tar.xz
         sha256: 7ec9d18fb283d1f84a3a3eff3b7a72b09a10c9c006597b3fbabbb5958420a87d
+        x-checker-data:
+          type: gnome
+          name: gtksourceview
+          stable-only: true
+          # 4.99 is a preview of GtkSourceView 5.
+          versions:
+            <: "4.90"
   - name: evolution-jmap
     buildsystem: simple
     build-commands:
@@ -65,4 +72,9 @@ modules:
         url: https://github.com/muelli/evolution-jmap.git
         tag: v0.8.2-rc5
         commit: ed538785386ecc3748935bb802fe6c56bf71cbdb
+        # A new tag also needs a new cargo-sources.json: use update-sources.sh.
+        x-checker-data:
+          type: git
+          tag-pattern: ^v(\d+\.\d+\.\d+(?:-rc\d+)?)$
+          version-scheme: semantic
       - cargo-sources.json

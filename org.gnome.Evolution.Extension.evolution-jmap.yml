@@ -1,0 +1,68 @@
+# SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+id: org.gnome.Evolution.Extension.evolution-jmap
+runtime: org.gnome.Evolution
+runtime-version: stable
+sdk: org.gnome.Sdk//51
+branch: stable
+build-extension: true
+separate-locales: false
+appstream-compose: false
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.llvm23
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm23/bin
+  prepend-pkg-config-path: /app/evolution/extensions/evolution-jmap/lib/pkgconfig:/app/lib/pkgconfig:/app/share/pkgconfig
+  env:
+    CARGO_HOME: /run/build/evolution-jmap/cargo
+    CARGO_TARGET_DIR: /run/build/evolution-jmap/target
+    CARGO_NET_OFFLINE: "true"
+    LIBCLANG_PATH: /usr/lib/sdk/llvm23/lib
+    RUST_BACKTRACE: "1"
+modules:
+  # The Sieve editor needs GtkSourceView 4, which the Evolution runtime does not have.
+  - name: gtksourceview4
+    buildsystem: meson
+    build-options:
+      # /app is read-only here, so install into the mount point of the extension.
+      prefix: /app/evolution/extensions/evolution-jmap
+      libdir: /app/evolution/extensions/evolution-jmap/lib
+    config-opts:
+      - -Dgir=false
+      - -Dvapi=false
+      - -Dgtk_doc=false
+      - -Dglade_catalog=false
+      - -Dinstall_tests=false
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+    post-install:
+      # Meson runs this in its build directory, one level below the source.
+      - install -D -m 0644 ../COPYING ${FLATPAK_DEST}/share/licenses/org.gnome.Evolution.Extension.evolution-jmap/COPYING.gtksourceview4
+    sources:
+      - type: archive
+        url: https://download.gnome.org/sources/gtksourceview/4.8/gtksourceview-4.8.4.tar.xz
+        sha256: 7ec9d18fb283d1f84a3a3eff3b7a72b09a10c9c006597b3fbabbb5958420a87d
+  - name: evolution-jmap
+    buildsystem: simple
+    build-commands:
+      - cmake -S . -B _flatpak-build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=${FLATPAK_DEST} -DFORCE_INSTALL_PREFIX=ON -DEVOLUTION_JMAP_COMMIT=$(git rev-parse --short=12 HEAD)
+      - cmake --build _flatpak-build -j${FLATPAK_BUILDER_N_JOBS}
+      - cmake --install _flatpak-build --component book-backend
+      - cmake --install _flatpak-build --component cal-backend
+      - cmake --install _flatpak-build --component camel-provider
+      - cmake --install _flatpak-build --component collection-backend
+      - install -D -m 0755 _flatpak-build/cargo-target/release/libjmap_config_module.so ${FLATPAK_DEST}/lib/evolution/modules/module-jmap-configuration.so
+      # The config-module component also installs .deb files, so install the metainfo alone.
+      - install -D -m 0644 data/org.gnome.Evolution.Extension.evolution-jmap.metainfo.xml ${FLATPAK_DEST}/share/metainfo/org.gnome.Evolution.Extension.evolution-jmap.metainfo.xml
+      - install -D -m 0644 -t ${FLATPAK_DEST}/share/licenses/org.gnome.Evolution.Extension.evolution-jmap LICENSES/AGPL-3.0-or-later.txt docs/packaging/copyright docs/packaging/third-party-notices
+      # flatpak-builder exports lib/debug as the .Debug extension, whose name cannot have a dash.
+      - bash packaging/flatpak/split-debug.sh ${FLATPAK_DEST} /app/evolution/extensions/evolution_jmap.Debug
+    sources:
+      - type: git
+        url: https://github.com/muelli/evolution-jmap.git
+        tag: v0.8.2-rc5
+        commit: ed538785386ecc3748935bb802fe6c56bf71cbdb
+      - cargo-sources.json

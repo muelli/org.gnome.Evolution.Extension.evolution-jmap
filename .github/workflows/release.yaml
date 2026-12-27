@@ -1,0 +1,196 @@
+# SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Builds the Flatpak extension, checks it, and publishes a signed repo on GitHub Pages.
+# Setup: Settings > Pages > Source: "GitHub Actions", and the secret GPG_PRIVATE_KEY
+# (ASCII-armored, no passphrase). Without the secret nothing is published.
+name: Release
+
+on:
+  push:
+    branches: [master]
+    paths-ignore: ["README.md"]
+  # Flathub updates of Evolution can change the ABI.
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if Flathub's Evolution did not change
+        type: boolean
+        default: false
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  EXT_ID: org.gnome.Evolution.Extension.evolution-jmap
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      needs_build: ${{ steps.state.outputs.needs_build }}
+    steps:
+      - name: Install flatpak
+        if: github.event_name != 'push' && !inputs.force
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Decide whether a build is needed
+        id: state
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          needs=true
+          if [ "$GITHUB_EVENT_NAME" != push ] && [ "$FORCE" != true ]; then
+            base="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}"
+            current=$(flatpak remote-info --user --show-commit flathub app/org.gnome.Evolution/x86_64/stable)
+            published=$(curl -fsSL "$base/evolution-commit.txt" || true)
+            [ "$current" != "$published" ] || needs=false
+            # Before the first publish there is nothing to keep current.
+            [ "$GITHUB_EVENT_NAME" != schedule ] || [ -n "$published" ] || needs=false
+          fi
+          echo "needs_build=${needs}" >> "$GITHUB_OUTPUT"
+          echo "Build needed: ${needs}" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: check
+    if: needs.check.outputs.needs_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      has_key: ${{ steps.gpg.outputs.has_key }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+
+      - name: Read version from the manifest
+        id: version
+        run: |
+          version=$(python3 - "$EXT_ID.yml" <<'PY'
+          import sys, yaml
+          manifest = yaml.safe_load(open(sys.argv[1]))
+          module = next(m for m in manifest["modules"] if isinstance(m, dict) and m.get("name") == "evolution-jmap")
+          print(next(s["tag"] for s in module["sources"] if isinstance(s, dict) and s.get("type") == "git"))
+          PY
+          )
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install flatpak and flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          # bubblewrap needs unprivileged user namespaces
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          # The manifest's runtime is the Evolution app.
+          flatpak install --user --noninteractive --or-update flathub app/org.gnome.Evolution/x86_64/stable
+
+      - name: Import signing key
+        id: gpg
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          if [ -n "$GPG_PRIVATE_KEY" ]; then
+            echo "$GPG_PRIVATE_KEY" | gpg --batch --import
+            fpr=$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')
+            gpg --batch --export "$fpr" > "$RUNNER_TEMP/pubkey.gpg"
+            echo "fpr=$fpr" >> "$GITHUB_OUTPUT"
+            echo "has_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_key=false" >> "$GITHUB_OUTPUT"
+            echo "No GPG_PRIVATE_KEY secret: build and bundle only. Nothing is deployed or released." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Build
+        env:
+          FPR: ${{ steps.gpg.outputs.fpr }}
+        run: |
+          sign=()
+          [ -z "$FPR" ] || sign=(--gpg-sign="$FPR")
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
+            --force-clean --default-branch=stable --repo=repo "${sign[@]}" \
+            builddir "$EXT_ID.yml"
+          flatpak build-update-repo "${sign[@]}" --title="evolution-jmap (test builds)" repo
+
+      - name: Check the extension in the Evolution sandbox
+        run: .github/scripts/check-extension.sh repo
+
+      - name: Build bundle
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          flatpak build-bundle --runtime \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            repo "evolution-jmap-${VERSION}-x86_64.flatpak" "$EXT_ID" stable
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle
+          path: "*.flatpak"
+          retention-days: 14
+          compression-level: 0
+
+      - name: Assemble site
+        if: steps.gpg.outputs.has_key == 'true'
+        run: |
+          base="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}"
+          commit=$(flatpak info --user --show-commit app/org.gnome.Evolution/x86_64/stable)
+          mkdir site
+          mv repo site/repo
+          .github/scripts/make-site.sh site "$base" "$RUNNER_TEMP/pubkey.gpg" "$commit"
+
+      - uses: actions/upload-pages-artifact@v4
+        if: steps.gpg.outputs.has_key == 'true'
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.has_key == 'true' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: bundle
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber ./*.flatpak
+          else
+            pre=()
+            [[ "$VERSION" != *-rc* ]] || pre=(--prerelease)
+            gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" "${pre[@]}" \
+              --target "$GITHUB_SHA" --title "evolution-jmap $VERSION" \
+              --notes "Unofficial test build of evolution-jmap $VERSION." \
+              ./*.flatpak
+          fi

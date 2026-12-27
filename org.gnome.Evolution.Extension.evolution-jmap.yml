@@ -63,6 +63,6 @@ modules:
     sources:
       - type: git
         url: https://github.com/muelli/evolution-jmap.git
-        tag: v0.8.2-rc4
-        commit: e89c8a47254e96ab17d9172e7b53129fdfbc3aae
+        tag: v0.8.2-rc5
+        commit: ed538785386ecc3748935bb802fe6c56bf71cbdb
       - cargo-sources.json

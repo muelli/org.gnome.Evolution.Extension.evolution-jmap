@@ -45,15 +45,20 @@ flatpak install --user ./evolution-jmap-TAG-x86_64.flatpak
 flatpak kill org.gnome.Evolution
 ```
 
-## Build a new version
+## New versions
+
+The release workflow runs each day.
+It builds, checks and publishes a new release of evolution-jmap, release candidates too.
+Then it commits the new version to `master`.
+It also builds again when Flathub updates Evolution.
+
+To start it by hand:
 
 ```bash
-./update-sources.sh TAG
+gh workflow run release.yaml
 ```
 
-Commit the changes and push them to `master`.
-The release workflow builds, checks and publishes the new version.
-It also builds again when Flathub updates Evolution.
+To set a version by hand, run `./update-sources.sh TAG`, commit the changes and push them to `master`.
 
 ## Setup of this repository
 

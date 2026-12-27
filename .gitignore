@@ -3,3 +3,4 @@ builddir
 repo
 site
 *.flatpak
+__pycache__

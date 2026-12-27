@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Builds the Flatpak extension, checks it, and publishes a signed repo on GitHub Pages.
+# Each day it looks for a new release of evolution-jmap, candidates too, and for a new
+# Evolution on Flathub. It commits a new version only after it is published.
 # Setup: Settings > Pages > Source: "GitHub Actions", and the secret GPG_PRIVATE_KEY
 # (ASCII-armored, no passphrase). Without the secret nothing is published.
 name: Release
@@ -16,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: Build even if Flathub's Evolution did not change
+        description: Build even if nothing changed
         type: boolean
         default: false
 
@@ -36,9 +38,44 @@ jobs:
       contents: read
     outputs:
       needs_build: ${{ steps.state.outputs.needs_build }}
+      new_tag: ${{ steps.newest.outputs.tag }}
     steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+
+      - name: Test the version check
+        run: python3 .github/scripts/test_newest_release.py
+
+      # A push builds the version that it contains.
+      - name: Look for a new release
+        id: newest
+        if: github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/muelli/evolution-jmap/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          tag=$(python3 .github/scripts/newest-release.py "$EXT_ID.yml" < "$RUNNER_TEMP/releases.json")
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "New release: ${tag:-none}" >> "$GITHUB_STEP_SUMMARY"
+
+      # This job has no signing key, because it runs packages from PyPI.
+      - name: Update the sources
+        if: steps.newest.outputs.tag
+        env:
+          TAG: ${{ steps.newest.outputs.tag }}
+        run: ./update-sources.sh "$TAG"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.newest.outputs.tag
+        with:
+          name: sources
+          path: |
+            org.gnome.Evolution.Extension.evolution-jmap.yml
+            cargo-sources.json
+          if-no-files-found: error
+          retention-days: 3
+
       - name: Install flatpak
-        if: github.event_name != 'push' && !inputs.force
+        if: github.event_name != 'push' && !inputs.force && !steps.newest.outputs.tag
         run: |
           sudo apt-get update
           sudo apt-get install -y flatpak
@@ -48,9 +85,10 @@ jobs:
         id: state
         env:
           FORCE: ${{ inputs.force }}
+          TAG: ${{ steps.newest.outputs.tag }}
         run: |
           needs=true
-          if [ "$GITHUB_EVENT_NAME" != push ] && [ "$FORCE" != true ]; then
+          if [ "$GITHUB_EVENT_NAME" != push ] && [ "$FORCE" != true ] && [ -z "$TAG" ]; then
             base="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}"
             current=$(flatpak remote-info --user --show-commit flathub app/org.gnome.Evolution/x86_64/stable)
             published=$(curl -fsSL "$base/evolution-commit.txt" || true)
@@ -73,6 +111,11 @@ jobs:
       has_key: ${{ steps.gpg.outputs.has_key }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+
+      - uses: actions/download-artifact@v5
+        if: needs.check.outputs.new_tag
+        with:
+          name: sources
 
       - name: Read version from the manifest
         id: version
@@ -161,7 +204,7 @@ jobs:
           path: site
 
   deploy:
-    needs: build
+    needs: [check, build]
     if: needs.build.outputs.has_key == 'true' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
@@ -175,6 +218,27 @@ jobs:
       - id: deployment
         uses: actions/deploy-pages@v4
 
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+        with:
+          ref: master
+
+      - uses: actions/download-artifact@v5
+        if: needs.check.outputs.new_tag
+        with:
+          name: sources
+
+      # A failed build leaves master as it is, so the next day tries again.
+      - name: Commit the new version
+        if: needs.check.outputs.new_tag
+        env:
+          TAG: ${{ needs.check.outputs.new_tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$EXT_ID.yml" cargo-sources.json
+          git commit -m "Update evolution-jmap to $TAG"
+          git push origin HEAD:master
+
       - uses: actions/download-artifact@v5
         with:
           name: bundle
@@ -187,10 +251,11 @@ jobs:
           if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber ./*.flatpak
           else
+            target=$(git rev-parse HEAD)
             pre=()
             [[ "$VERSION" != *-rc* ]] || pre=(--prerelease)
             gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" "${pre[@]}" \
-              --target "$GITHUB_SHA" --title "evolution-jmap $VERSION" \
+              --target "$target" --title "evolution-jmap $VERSION" \
               --notes "Unofficial test build of evolution-jmap $VERSION." \
               ./*.flatpak
           fi

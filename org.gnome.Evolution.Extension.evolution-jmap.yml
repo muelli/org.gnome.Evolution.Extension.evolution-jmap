@@ -61,10 +61,13 @@ modules:
       - cmake --install _flatpak-build --component cal-backend
       - cmake --install _flatpak-build --component camel-provider
       - cmake --install _flatpak-build --component collection-backend
+      - cmake --install _flatpak-build --component translations
       - install -D -m 0755 _flatpak-build/cargo-target/release/libjmap_config_module.so ${FLATPAK_DEST}/lib/evolution/modules/module-jmap-configuration.so
       # The config-module component also installs .deb files, so install the metainfo alone.
       - install -D -m 0644 data/org.gnome.Evolution.Extension.evolution-jmap.metainfo.xml ${FLATPAK_DEST}/share/metainfo/org.gnome.Evolution.Extension.evolution-jmap.metainfo.xml
       - install -D -m 0644 -t ${FLATPAK_DEST}/share/licenses/org.gnome.Evolution.Extension.evolution-jmap LICENSES/AGPL-3.0-or-later.txt docs/packaging/copyright docs/packaging/third-party-notices
+      # The language of the Sieve editor, beside the files of GtkSourceView.
+      - install -D -m 0644 rust/crates/jmap-ui/sieve.lang ${FLATPAK_DEST}/share/gtksourceview-4/language-specs/sieve.lang
       # flatpak-builder exports lib/debug as the .Debug extension, whose name cannot have a dash.
       - bash packaging/flatpak/split-debug.sh ${FLATPAK_DEST} /app/evolution/extensions/evolution_jmap.Debug
     sources:

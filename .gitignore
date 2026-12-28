@@ -4,3 +4,5 @@ repo
 site
 *.flatpak
 __pycache__
+stable-built
+stable-repo

@@ -4,12 +4,12 @@
 #
 # Keeps older versions of the extension in the repo, and makes a delta from each of them
 # to the newest version. The debug extension is large, so only its newest version stays.
-# usage: update-repo.sh <repo> <number-of-older-versions> [gpg-key]
+# usage: [TITLE=...] update-repo.sh <repo> <number-of-older-versions> [gpg-key]
 set -euo pipefail
 usage="usage: update-repo.sh <repo> <number-of-older-versions> [gpg-key]"
 repo=${1:?$usage} keep=${2:?$usage} key=${3:-}
 ref=runtime/org.gnome.Evolution.Extension.evolution-jmap/x86_64/stable
-update=(flatpak build-update-repo --title="evolution-jmap (test builds)")
+update=(flatpak build-update-repo --title="${TITLE:-evolution-jmap (test builds)}")
 [ -z "$key" ] || update+=(--gpg-sign="$key")
 
 ostree prune --repo="$repo" --refs-only --depth=0 --retain-branch-depth="$ref=$keep"

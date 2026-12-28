@@ -33,8 +33,11 @@ fail() {
 	exit 1
 }
 
-flatpak remote-add --user --if-not-exists --no-gpg-verify jmap-local "$(realpath "${repo}")"
-flatpak install --user --noninteractive --reinstall jmap-local \
+# A second check in the same job has a different repo.
+flatpak uninstall --user --noninteractive "${ext_id}" "${debug_id}" >/dev/null 2>&1 || true
+flatpak remote-delete --user --force jmap-local >/dev/null 2>&1 || true
+flatpak remote-add --user --no-gpg-verify jmap-local "$(realpath "${repo}")"
+flatpak install --user --noninteractive jmap-local \
 	"runtime/${ext_id}/x86_64/stable" "runtime/${debug_id}/x86_64/stable"
 
 check() {

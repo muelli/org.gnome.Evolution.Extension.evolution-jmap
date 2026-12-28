@@ -3,10 +3,16 @@
 This repository builds [evolution-jmap](https://github.com/muelli/evolution-jmap) as a Flatpak extension.
 It adds JMAP support to Evolution.
 
-These are unofficial test builds.
-They may contain release candidates.
+These are unofficial builds.
 You need Evolution from Flathub.
 The builds are for x86_64 only.
+
+There are two repositories:
+
+- `evolution-jmap-stable` has only releases.
+- `evolution-jmap` has releases and release candidates.
+
+Use only one of them.
 
 ## Install
 
@@ -14,12 +20,23 @@ The builds are for x86_64 only.
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak install --user flathub org.gnome.Evolution
 
+flatpak remote-add --user --if-not-exists evolution-jmap-stable https://muelli.github.io/org.gnome.Evolution.Extension.evolution-jmap/evolution-jmap-stable.flatpakrepo
+flatpak install --user evolution-jmap-stable org.gnome.Evolution.Extension.evolution-jmap
+flatpak kill org.gnome.Evolution
+```
+
+Then start Evolution again.
+
+To get release candidates too, use these commands instead of the last three:
+
+```bash
 flatpak remote-add --user --if-not-exists evolution-jmap https://muelli.github.io/org.gnome.Evolution.Extension.evolution-jmap/evolution-jmap.flatpakrepo
 flatpak install --user evolution-jmap org.gnome.Evolution.Extension.evolution-jmap
 flatpak kill org.gnome.Evolution
 ```
 
-Then start Evolution again.
+To change from one repository to the other, uninstall the extension first.
+Your accounts and mail stay.
 
 ## Update
 
@@ -32,9 +49,11 @@ flatpak kill org.gnome.Evolution
 
 ```bash
 flatpak uninstall --user org.gnome.Evolution.Extension.evolution-jmap
-flatpak remote-delete --user evolution-jmap
+flatpak remote-delete --user evolution-jmap-stable
 flatpak kill org.gnome.Evolution
 ```
+
+If you used the other repository, delete the remote `evolution-jmap` instead.
 
 ## Install from a bundle
 
@@ -51,6 +70,7 @@ The release workflow runs each day.
 It builds, checks and publishes a new release of evolution-jmap, release candidates too.
 Then it commits the new version to `master`.
 It also builds again when Flathub updates Evolution.
+If the newest version is a release candidate, it then builds the newest release too.
 
 To start it by hand:
 

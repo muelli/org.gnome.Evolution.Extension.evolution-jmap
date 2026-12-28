@@ -37,6 +37,16 @@ class NewestRelease(unittest.TestCase):
         self.assertIsNone(newer("v0.8.2"))
         self.assertIsNone(newer("v0.8.2", "v0.8.1"))
 
+    def test_the_newest_final_release_is_no_candidate_and_no_draft(self):
+        def final(*tags, drafts=()):
+            releases = [{"tag_name": t, "draft": t in drafts} for t in tags]
+            return module.newest_final(releases)
+
+        self.assertEqual(final("v0.8.3-rc1", "v0.8.2", "v0.8.2-rc5", "v0.8.1"), "v0.8.2")
+        self.assertEqual(final("v0.8.10", "v0.8.9", "jmap-proto-v0.9.1"), "v0.8.10")
+        self.assertEqual(final("v0.8.3", "v0.8.2", drafts=("v0.8.3",)), "v0.8.2")
+        self.assertIsNone(final("v0.8.2-rc5"))
+
 
 if __name__ == "__main__":
     unittest.main()

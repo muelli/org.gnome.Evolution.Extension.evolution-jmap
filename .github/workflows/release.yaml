@@ -4,6 +4,8 @@
 # Builds the Flatpak extension, checks it, and publishes a signed repo on GitHub Pages.
 # Each day it looks for a new release of evolution-jmap, candidates too, and for a new
 # Evolution on Flathub. It commits a new version only after it is published.
+# The site has two repos: repo/ has the newest version, and stable/repo/ has the newest
+# release that is not a candidate. One build serves both if the versions are the same.
 # Setup: Settings > Pages > Source: "GitHub Actions", and the secret GPG_PRIVATE_KEY
 # (ASCII-armored, no passphrase). Without the secret nothing is published.
 name: Release
@@ -41,20 +43,29 @@ jobs:
     outputs:
       needs_build: ${{ steps.state.outputs.needs_build }}
       new_tag: ${{ steps.newest.outputs.tag }}
+      stable_tag: ${{ steps.stable.outputs.tag }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
 
       - name: Test the version check
         run: python3 .github/scripts/test_newest_release.py
 
-      # A push builds the version that it contains.
-      - name: Look for a new release
-        id: newest
-        if: github.event_name != 'push'
+      - name: Look for the newest final release
+        id: stable
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api "repos/muelli/evolution-jmap/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          tag=$(python3 .github/scripts/newest-release.py --final < "$RUNNER_TEMP/releases.json")
+          [ -n "$tag" ] || { echo "no final release" >&2; exit 1; }
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Final release: ${tag}" >> "$GITHUB_STEP_SUMMARY"
+
+      # A push builds the version that it contains.
+      - name: Look for a new release
+        id: newest
+        if: github.event_name != 'push'
+        run: |
           tag=$(python3 .github/scripts/newest-release.py "$EXT_ID.yml" < "$RUNNER_TEMP/releases.json")
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "New release: ${tag:-none}" >> "$GITHUB_STEP_SUMMARY"
@@ -101,6 +112,24 @@ jobs:
           echo "needs_build=${needs}" >> "$GITHUB_OUTPUT"
           echo "Build needed: ${needs}" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Make the sources of the final release
+        if: steps.state.outputs.needs_build == 'true'
+        env:
+          TAG: ${{ steps.stable.outputs.tag }}
+        run: |
+          cp -r . "$RUNNER_TEMP/stable-sources"
+          "$RUNNER_TEMP/stable-sources/update-sources.sh" "$TAG"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.state.outputs.needs_build == 'true'
+        with:
+          name: stable-sources
+          path: |
+            ${{ runner.temp }}/stable-sources/org.gnome.Evolution.Extension.evolution-jmap.yml
+            ${{ runner.temp }}/stable-sources/cargo-sources.json
+          if-no-files-found: error
+          retention-days: 3
+
   build:
     needs: check
     if: needs.check.outputs.needs_build == 'true'
@@ -111,6 +140,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       has_key: ${{ steps.gpg.outputs.has_key }}
+      stable_failed: ${{ steps.stable_build.outcome == 'failure' }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
 
@@ -162,22 +192,13 @@ jobs:
             echo "No GPG_PRIVATE_KEY secret: build and bundle only. Nothing is deployed or released." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # A delta needs the older versions. The debug extension is large and gets no deltas.
       - name: Get the published versions
         if: steps.gpg.outputs.has_key == 'true'
         run: |
-          base="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/repo"
-          ostree init --repo=repo --mode=archive-z2
-          code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/config")
-          if [ "$code" = 200 ]; then
-            ostree remote add --repo=repo --gpg-import="$RUNNER_TEMP/pubkey.gpg" published "$base"
-            ostree pull --repo=repo --mirror --depth=0 published
-            ostree pull --repo=repo --mirror --depth="$OLDER_VERSIONS" published "runtime/$EXT_ID/x86_64/stable"
-            ostree remote delete --repo=repo published
-          elif [ "$code" != 404 ]; then
-            echo "The published repo answers with $code" >&2
-            exit 1
-          fi
+          base="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}"
+          key="$RUNNER_TEMP/pubkey.gpg"
+          .github/scripts/get-published.sh "$base/repo" repo "$OLDER_VERSIONS" "$key"
+          .github/scripts/get-published.sh "$base/stable/repo" stable-repo "$OLDER_VERSIONS" "$key"
 
       - name: Build
         env:
@@ -193,6 +214,77 @@ jobs:
 
       - name: Check the extension in the Evolution sandbox
         run: .github/scripts/check-extension.sh repo
+
+      # same: the build above is the final release. keep: the published build still fits.
+      - name: Decide what the stable repo gets
+        id: stable
+        if: steps.gpg.outputs.has_key == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          STABLE: ${{ needs.check.outputs.stable_tag }}
+        run: |
+          base="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}"
+          current=$(flatpak info --user --show-commit app/org.gnome.Evolution/x86_64/stable)
+          version=$(curl -fsSL "$base/stable/version.txt" || true)
+          commit=$(curl -fsSL "$base/stable/evolution-commit.txt" || true)
+          if [ "$VERSION" = "$STABLE" ]; then
+            action=same
+          elif [ "$version" = "$STABLE" ] && [ "$commit" = "$current" ]; then
+            action=keep
+          else
+            action=build
+          fi
+          {
+            echo "action=$action"
+            echo "current=$current"
+            echo "old_version=$version"
+            echo "old_commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+          echo "Stable repo: $action, $STABLE" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/download-artifact@v5
+        if: steps.stable.outputs.action == 'build'
+        with:
+          name: stable-sources
+          path: stable-sources
+
+      # An old release can fail with a new Evolution. That must not stop the candidate that
+      # corrects it. The published build stays, and the job stable-failed reports the problem.
+      - name: Build the final release
+        id: stable_build
+        if: steps.stable.outputs.action == 'build'
+        continue-on-error: true
+        run: |
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
+            --force-clean --default-branch=stable --repo=stable-built \
+            builddir "stable-sources/$EXT_ID.yml"
+          .github/scripts/check-extension.sh stable-built
+
+      - name: Update the stable repo
+        id: stable_repo
+        if: steps.gpg.outputs.has_key == 'true'
+        env:
+          FPR: ${{ steps.gpg.outputs.fpr }}
+          ACTION: ${{ steps.stable.outputs.action }}
+          BUILD: ${{ steps.stable_build.outcome }}
+          STABLE: ${{ needs.check.outputs.stable_tag }}
+          CURRENT: ${{ steps.stable.outputs.current }}
+          OLD_VERSION: ${{ steps.stable.outputs.old_version }}
+          OLD_COMMIT: ${{ steps.stable.outputs.old_commit }}
+          TITLE: evolution-jmap
+        run: |
+          version=$STABLE commit=$CURRENT
+          case "$ACTION-$BUILD" in
+          same-*) .github/scripts/add-to-stable.sh repo stable-repo "$FPR" ;;
+          build-success) .github/scripts/add-to-stable.sh stable-built stable-repo "$FPR" ;;
+          *) version=$OLD_VERSION commit=$OLD_COMMIT ;;
+          esac
+          # Nothing is published yet, and the build failed.
+          [ -n "$version" ] || { echo "no build for the stable repo" >&2; exit 1; }
+          .github/scripts/update-repo.sh stable-repo "$OLDER_VERSIONS" "$FPR"
+          du -sh stable-repo stable-repo/deltas
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
       - name: Build bundle
         env:
@@ -211,12 +303,18 @@ jobs:
 
       - name: Assemble site
         if: steps.gpg.outputs.has_key == 'true'
+        env:
+          COMMIT: ${{ steps.stable.outputs.current }}
+          STABLE_VERSION: ${{ steps.stable_repo.outputs.version }}
+          STABLE_COMMIT: ${{ steps.stable_repo.outputs.commit }}
         run: |
           base="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}"
-          commit=$(flatpak info --user --show-commit app/org.gnome.Evolution/x86_64/stable)
-          mkdir site
+          mkdir -p site/stable
           mv repo site/repo
-          .github/scripts/make-site.sh site "$base" "$RUNNER_TEMP/pubkey.gpg" "$commit"
+          mv stable-repo site/stable/repo
+          .github/scripts/make-site.sh site "$base" "$RUNNER_TEMP/pubkey.gpg" "$COMMIT" \
+            "$STABLE_VERSION" "$STABLE_COMMIT"
+          du -sh site
 
       - uses: actions/upload-pages-artifact@v4
         if: steps.gpg.outputs.has_key == 'true'
@@ -279,3 +377,12 @@ jobs:
               --notes "Unofficial test build of evolution-jmap $VERSION." \
               ./*.flatpak
           fi
+
+  stable-failed:
+    needs: build
+    if: needs.build.outputs.stable_failed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "The final release does not build with the newest Evolution. The stable repo keeps its old build." >&2
+          exit 1

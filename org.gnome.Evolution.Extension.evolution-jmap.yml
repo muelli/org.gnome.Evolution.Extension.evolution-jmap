@@ -73,8 +73,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/muelli/evolution-jmap.git
-        tag: v0.8.2
-        commit: f5d451ba02105413ce776aad914fb1a203354ee8
+        tag: v0.8.3-rc1
+        commit: c41f165c002d91ee7366b9d690fe05bea43f7f00
         # A new tag also needs a new cargo-sources.json: use update-sources.sh.
         x-checker-data:
           type: git
